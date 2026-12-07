@@ -49,7 +49,7 @@ npm run dev
 - **Họ và tên:** Nguyễn Hoàng
 - **MSSV:** 26240001 – Lớp: 262401 PHCN
 - **Đơn vị:** Khoa khoa học sức khỏe, Trường Đại học Gia Định
-- **Email:** nguyenvana@student.giadinh.edu.vn
+- **Email:** hoangn26240001@student.giadinh.edu.vn
 - **GitHub:** https://github.com/<hoang>
 
 ## 8. Thông tin về bản quyền
