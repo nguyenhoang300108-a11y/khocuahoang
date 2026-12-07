@@ -1,0 +1,6 @@
+{
+  "name": "Dược Lâm Sàng — Trợ lý Tra cứu & Cảnh báo Tương tác Thuốc",
+  "description": "Trợ lý dược sĩ lâm sàng hỗ trợ sinh viên Dược tra cứu tương tác thuốc tiềm ẩn, phân loại mức độ nghiêm trọng và giải thích cơ chế dược lý dựa trên RxNorm, OpenFDA và DailyMed.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
