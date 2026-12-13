@@ -27,7 +27,7 @@ interface InteractionResultsPanelProps {
 }
 
 const DEFAULT_DISCLAIMER =
-  'Cảnh báo miễn trừ trách nhiệm y khoa: Kết quả phân tích này được tạo ra nhằm mục đích hỗ trợ học tập, nghiên cứu dược lý và tham khảo chuyên môn cho sinh viên Dược. Thông tin không thay thế cho chẩn đoán, chỉ định điều trị hay quyết định lâm sàng của bác sĩ và dược sĩ trực tiếp chăm sóc người bệnh. Luôn đối chiếu lại với Dược thư Quốc gia Việt Nam, tờ hướng dẫn sử dụng thuốc chính thức và tình trạng lâm sàng cụ thể của từng bệnh nhân trước khi áp dụng.';
+  'Lưu ý: Thông tin chỉ mang tính chất tham khảo học thuật, không thay thế tư vấn của bác sĩ hoặc dược sĩ.';
 
 function SeverityIndicator({ severity }: { severity: InteractionSeverity }) {
   if (severity === 'Nghiêm trọng') {
@@ -71,6 +71,132 @@ function MedicalDisclaimerBlock({ text }: { text: string }) {
         </div>
       </div>
     </section>
+  );
+}
+
+function renderInlineBold(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-900">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function FormattedClinicalMarkdown({ content }: { content: string }) {
+  const lines = content.split('\n');
+  const blocks: Array<
+    | { type: 'table'; headers: string[]; rows: string[][] }
+    | { type: 'list'; items: string[] }
+    | { type: 'paragraph'; text: string }
+  > = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    if (!line) {
+      i += 1;
+      continue;
+    }
+
+    // Markdown table block
+    if (
+      line.startsWith('|') &&
+      i + 1 < lines.length &&
+      /^\|?[\s:-]+\|/.test(lines[i + 1].trim())
+    ) {
+      const parseCells = (rowLine: string) =>
+        rowLine
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+
+      const headers = parseCells(line);
+      i += 2; // skip header & separator
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        rows.push(parseCells(lines[i]));
+        i += 1;
+      }
+      blocks.push({ type: 'table', headers, rows });
+      continue;
+    }
+
+    // Bullet list block
+    if (/^[-*•]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*•]\s+/, ''));
+        i += 1;
+      }
+      blocks.push({ type: 'list', items });
+      continue;
+    }
+
+    blocks.push({ type: 'paragraph', text: line });
+    i += 1;
+  }
+
+  return (
+    <div className="space-y-3 text-sm leading-relaxed text-slate-800">
+      {blocks.map((block, idx) => {
+        if (block.type === 'table') {
+          return (
+            <div
+              key={idx}
+              className="overflow-x-auto rounded-lg border border-slate-200 bg-white"
+            >
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-700">
+                  <tr>
+                    {block.headers.map((h, hIdx) => (
+                      <th key={hIdx} scope="col" className="px-3 py-2 font-semibold">
+                        {renderInlineBold(h)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {block.rows.map((row, rIdx) => (
+                    <tr key={rIdx}>
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="px-3 py-2 align-top text-slate-800">
+                          {renderInlineBold(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        if (block.type === 'list') {
+          return (
+            <ul key={idx} className="space-y-1.5 pl-1">
+              {block.items.map((item, lIdx) => (
+                <li key={lIdx} className="flex items-start gap-2">
+                  <span className="font-mono text-slate-400" aria-hidden="true">
+                    •
+                  </span>
+                  <span>{renderInlineBold(item)}</span>
+                </li>
+              ))}
+            </ul>
+          );
+        }
+
+        return <p key={idx}>{renderInlineBold(block.text)}</p>;
+      })}
+    </div>
   );
 }
 
@@ -332,6 +458,24 @@ export function InteractionResultsPanel({
             </p>
           )}
 
+          {result.summaryBullets && result.summaryBullets.length > 0 && (
+            <div className="border-t border-slate-100 pt-3">
+              <p className="text-xs font-semibold text-slate-800">
+                Điểm nhấn lâm sàng &amp; lưu ý dùng thuốc:
+              </p>
+              <ul className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-slate-700">
+                {result.summaryBullets.map((bullet, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <span className="font-mono text-slate-400" aria-hidden="true">
+                      •
+                    </span>
+                    <span>{bullet}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {result.monitoringPlan.length > 0 && (
             <div className="border-t border-slate-100 pt-3">
               <p className="text-xs font-semibold text-slate-800">
@@ -351,6 +495,60 @@ export function InteractionResultsPanel({
           )}
         </div>
       </section>
+
+      {/* 1b. Summary Interaction Table */}
+      {result.interactions.length > 0 && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <div className="border-b border-slate-200 px-5 py-3.5">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Bảng tóm tắt tương tác thuốc &amp; thời điểm uống thuốc đề xuất
+            </h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr>
+                  <th scope="col" className="px-4 py-3 font-semibold">
+                    Cặp thuốc
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-semibold">
+                    Mức độ
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-semibold">
+                    Cơ chế ngắn gọn
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-semibold">
+                    Thời điểm uống &amp; xử trí
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {result.interactions.map((item) => (
+                  <tr key={`summary-${item.id}`} className="hover:bg-slate-50/60">
+                    <td className="px-4 py-3 align-top font-semibold text-slate-900 whitespace-nowrap">
+                      {item.drugA} × {item.drugB}
+                    </td>
+                    <td className="px-4 py-3 align-top">
+                      <SeverityIndicator severity={item.severity} />
+                    </td>
+                    <td className="px-4 py-3 align-top leading-relaxed text-slate-700 min-w-[220px]">
+                      {item.mechanismSummary}
+                    </td>
+                    <td className="px-4 py-3 align-top leading-relaxed text-slate-800 min-w-[200px]">
+                      {item.timingRecommendation && (
+                        <div className="font-medium text-blue-800">
+                          {item.timingRecommendation}
+                        </div>
+                      )}
+                      <div className="mt-0.5 text-slate-600">{item.management}</div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* 2. Severity Filter Tabs & Interaction List */}
       <section className="space-y-4">
@@ -451,6 +649,17 @@ export function InteractionResultsPanel({
                       {item.clinicalEffects}
                     </dd>
                   </div>
+
+                  {item.timingRecommendation && (
+                    <div className="py-3.5 grid grid-cols-1 gap-1.5 sm:grid-cols-12 sm:gap-4">
+                      <dt className="text-xs font-semibold text-slate-700 sm:col-span-3">
+                        Thời điểm uống thuốc
+                      </dt>
+                      <dd className="text-sm leading-relaxed text-slate-800 sm:col-span-9">
+                        {item.timingRecommendation}
+                      </dd>
+                    </div>
+                  )}
 
                   <div className="py-3.5 grid grid-cols-1 gap-1.5 sm:grid-cols-12 sm:gap-4">
                     <dt className="text-xs font-semibold text-blue-800 sm:col-span-3">
@@ -587,9 +796,7 @@ export function InteractionResultsPanel({
 
           {followUpAnswer && (
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-              <p className="text-sm leading-relaxed text-slate-800 whitespace-pre-line">
-                {followUpAnswer.answer}
-              </p>
+              <FormattedClinicalMarkdown content={followUpAnswer.answer} />
               {followUpAnswer.references.length > 0 && (
                 <div className="border-t border-slate-200 pt-2.5 text-xs text-slate-600">
                   <span className="font-semibold text-slate-800">Nguồn trích dẫn: </span>

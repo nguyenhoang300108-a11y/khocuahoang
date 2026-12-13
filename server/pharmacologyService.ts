@@ -8,7 +8,10 @@ import type {
 } from '../src/types/pharmacology.ts';
 
 const MANDATORY_MEDICAL_DISCLAIMER =
-  'Cảnh báo miễn trừ trách nhiệm y khoa: Kết quả phân tích này được tạo ra nhằm mục đích hỗ trợ học tập, nghiên cứu dược lý và tham khảo chuyên môn cho sinh viên Dược. Thông tin không thay thế cho chẩn đoán, chỉ định điều trị hay quyết định lâm sàng của bác sĩ và dược sĩ trực tiếp chăm sóc người bệnh. Luôn đối chiếu lại với Dược thư Quốc gia Việt Nam, tờ hướng dẫn sử dụng thuốc chính thức và tình trạng lâm sàng cụ thể của từng bệnh nhân trước khi áp dụng.';
+  'Lưu ý: Thông tin chỉ mang tính chất tham khảo học thuật, không thay thế tư vấn của bác sĩ hoặc dược sĩ.';
+
+const CLINICAL_SYSTEM_INSTRUCTION =
+  'Bạn là một Dược sĩ lâm sàng giàu kinh nghiệm tại Việt Nam. Nhiệm vụ của bạn là phân tích tương tác thuốc, phân loại rõ 3 mức độ (Nhẹ, Trung bình, Nghiêm trọng), giải thích cơ chế ngắn gọn bằng tiếng Việt dễ hiểu, đề xuất thời điểm uống thuốc hợp lý nếu có tương tác hấp thu. Nếu người dùng hỏi nội dung không liên quan đến y dược, hãy lịch sự từ chối. Luôn kết thúc bằng dòng cảnh báo: Lưu ý: Thông tin chỉ mang tính chất tham khảo học thuật, không thay thế tư vấn của bác sĩ hoặc dược sĩ.';
 
 const INN_TO_USAN_MAP: Record<string, string> = {
   paracetamol: 'acetaminophen',
@@ -71,6 +74,11 @@ const INN_TO_USAN_MAP: Record<string, string> = {
   colchicin: 'colchicine',
   domperidon: 'domperidone',
 };
+
+function getGeminiModel(): string {
+  const configured = process.env.GEMINI_MODEL?.trim();
+  return configured && configured.length > 0 ? configured : 'gemini-2.5-flash';
+}
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -421,18 +429,23 @@ export async function analyzeDrugInteractions(
     })
   );
 
+  const modelName = getGeminiModel();
+  const isGemini3Or4 = /^gemini-[34]/i.test(modelName);
+
   const searchPrompt = `Bạn là dược sĩ lâm sàng đang tra cứu tương tác thuốc trên các cơ sở dữ liệu dược lý uy tín (Drugs.com, DrugBank, DailyMed FDA, Medscape, Dược thư Quốc gia Việt Nam).
 Danh sách thuốc bệnh nhân đang dùng: ${cleanedEntries.map((d) => d.inputName).join(', ')}.
 ${patientContext ? `Bối cảnh bệnh nhân: ${patientContext}.` : ''}
-Hãy tìm kiếm và tổng hợp tất cả các cặp tương tác thuốc - thuốc tiềm ẩn giữa các thuốc trên, nêu rõ mức độ nghiêm trọng (Nghiêm trọng, Trung bình, Nhẹ), cơ chế dược động học (CYP450, P-gp, hấp thu, thải trừ) hoặc dược lực học, hậu quả lâm sàng và hướng xử trí theo y văn.`;
+Hãy tìm kiếm và tổng hợp tất cả các cặp tương tác thuốc - thuốc tiềm ẩn giữa các thuốc trên, nêu rõ mức độ nghiêm trọng (Nhẹ, Trung bình, Nghiêm trọng), cơ chế dược động học/dược lực học, đề xuất thời điểm uống thuốc nếu có tương tác hấp thu và hướng xử trí theo y văn.`;
 
   const groundedSearchPromise = ai.models
     .generateContent({
-      model: 'gemini-4-hydrogen',
+      model: modelName,
       contents: searchPrompt,
       config: {
+        systemInstruction: CLINICAL_SYSTEM_INSTRUCTION,
+        temperature: 0.2,
         tools: [{ googleSearch: {} }],
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        ...(isGemini3Or4 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
       },
     })
     .catch(() => null);
@@ -500,37 +513,41 @@ Hãy tìm kiếm và tổng hợp tất cả các cặp tương tác thuốc - t
     ? `\n--- BẰNG CHỨNG TRA CỨU TỪ CƠ SỞ DỮ LIỆU DƯỢC LÝ TRỰC TUYẾN ---\n${groundedSearchRes.text.slice(0, 6000)}`
     : '';
 
-  const synthesisPrompt = `Phân tích đơn thuốc sau dành cho sinh viên Dược:
-Danh sách thuốc: ${cleanedEntries.map((e) => e.inputName).join('; ')}
+  const synthesisPrompt = `Hãy phân tích đơn thuốc sau và trình bày kết quả có cấu trúc bảng tóm tắt kèm các gạch đầu dòng rõ ràng dành cho sinh viên Dược:
+Danh sách thuốc bệnh nhân đang dùng: ${cleanedEntries.map((e) => e.inputName).join('; ')}
 ${patientContext ? `Thông tin bệnh nhân bổ sung: ${patientContext}` : 'Thông tin bệnh nhân bổ sung: Không có'}
 
 --- DỮ LIỆU ĐỐI CHIẾU TỪ NIH RXNORM & OPENFDA DRUG LABEL ---
 ${evidenceContext}
 ${groundedNotes}
 
-Yêu cầu phân tích:
-1. Chuẩn hóa từng thuốc trong đơn: tên hoạt chất chuẩn (INN/USAN), nhóm dược lý bằng tiếng Việt, enzyme chuyển hóa / chất vận chuyển / đích tác dụng chính (ví dụ: CYP3A4, CYP2C9, CYP2C19, P-gp, OATP1B1, COX-1...), và ghi chú lâm sàng ngắn gọn.
-2. Kiểm tra TẤT CẢ các cặp tương tác thuốc - thuốc tiềm ẩn có ý nghĩa lâm sàng giữa các thuốc trong danh sách. Nếu có tương tác trùng lặp nhóm tác dụng (ví dụ dùng 2 NSAIDs hoặc 2 thuốc kéo dài QT), cũng phải cảnh báo rõ. Nếu không có tương tác nào đáng kể giữa các thuốc đã nhập, trả về mảng interactions rỗng và giải thích rõ trong overallSummary.
-3. Với mỗi cặp tương tác:
-   - Phân loại severity CHÍNH XÁC vào một trong 3 giá trị: "Nghiêm trọng", "Trung bình", hoặc "Nhẹ".
-     + "Nghiêm trọng": Chống chỉ định phối hợp hoặc nguy cơ đe dọa tính mạng/tổn thương cơ quan nặng (xuất huyết nặng, xoắn đỉnh QT, tăng kali máu nặng, tiêu cơ vân, hội chứng serotonin...), cần tránh phối hợp hoặc can thiệp khẩn cấp.
+Yêu cầu trình bày kết quả (trình bày dưới dạng bảng tóm tắt kèm gạch đầu dòng rõ ràng):
+0. Nếu danh sách đầu vào không phải thuốc hoặc không liên quan đến y dược, hãy lịch sự từ chối trong overallSummary, trả về mảng rỗng cho normalizedDrugs và interactions, và kết thúc bằng dòng cảnh báo: ${MANDATORY_MEDICAL_DISCLAIMER}
+1. Chuẩn hóa từng thuốc trong đơn (normalizedDrugs): tên hoạt chất chuẩn (INN/USAN), nhóm dược lý bằng tiếng Việt, enzyme chuyển hóa / chất vận chuyển / đích tác dụng chính (ví dụ: CYP3A4, CYP2C9, CYP2C19, P-gp, OATP1B1, COX-1...), và ghi chú lâm sàng ngắn gọn.
+2. Kiểm tra TẤT CẢ các cặp tương tác thuốc - thuốc tiềm ẩn có ý nghĩa lâm sàng để đưa vào bảng tóm tắt (interactions). Nếu có trùng lặp nhóm tác dụng (ví dụ 2 NSAIDs hoặc 2 thuốc kéo dài QT), phải cảnh báo rõ. Nếu không có tương tác nào đáng kể, trả về mảng interactions rỗng và giải thích rõ trong overallSummary và summaryBullets.
+3. Với mỗi dòng trong bảng tóm tắt tương tác (interactions):
+   - Phân loại severity CHÍNH XÁC vào một trong 3 giá trị: "Nhẹ", "Trung bình", hoặc "Nghiêm trọng".
+     + "Nghiêm trọng": Chống chỉ định phối hợp hoặc nguy cơ đe dọa tính mạng/tổn thương cơ quan nặng, cần tránh phối hợp hoặc can thiệp khẩn cấp.
      + "Trung bình": Cần theo dõi lâm sàng/cận lâm sàng chặt chẽ, cân nhắc hiệu chỉnh liều hoặc giãn cách thời gian uống thuốc.
      + "Nhẹ": Tương tác ít có ý nghĩa lâm sàng hoặc ảnh hưởng nhỏ, thường không cần đổi thuốc nhưng cần lưu ý cho bệnh nhân.
-   - mechanismCategory: ghi ngắn gọn phân loại cơ chế (vd: "Dược động học · Ức chế CYP2C19", "Dược lực học · Hiệp đồng xuất huyết").
-   - mechanismSummary: giải thích cơ chế ngắn gọn, chuẩn xác, dễ hiểu cho sinh viên Dược (2-3 câu).
+   - mechanismCategory: ghi ngắn gọn phân loại cơ chế (vd: "Dược động học · Ức chế CYP2C19", "Dược động học · Tương tác hấp thu", "Dược lực học · Hiệp đồng xuất huyết").
+   - mechanismSummary: giải thích cơ chế ngắn gọn bằng tiếng Việt dễ hiểu (2-3 câu).
    - clinicalEffects: hậu quả lâm sàng có thể gặp ở bệnh nhân.
-   - management: khuyến nghị xử trí cụ thể của dược sĩ lâm sàng (đổi thuốc thay thế nào, chỉnh liều ra sao, theo dõi xét nghiệm gì).
-   - evidenceLevel: mức độ bằng chứng (vd: "Bằng chứng mạnh (FDA Label / Dược thư)", "Bằng chứng trung bình (Dược lý học lâm sàng)").
-   - databaseSource: tên các nguồn cơ sở dữ liệu xác nhận (vd: "OpenFDA SPL · NIH RxNorm · Drugs.com").
-4. Viết overallSummary ngắn gọn (2-3 câu) tóm tắt nguy cơ tổng thể của đơn thuốc và monitoringPlan gồm 2-5 gạch đầu dòng các thông số cần theo dõi.`;
+   - timingRecommendation: đề xuất thời điểm uống thuốc hợp lý nếu có tương tác hấp thu (ví dụ: "Uống cách nhau ít nhất 2–4 giờ", "Uống trước ăn 30 phút"). Nếu không phải tương tác hấp thu, ghi ngắn gọn thời điểm tối ưu hoặc "Không có tương tác hấp thu cần giãn cách giờ uống".
+   - management: khuyến nghị xử trí cụ thể của dược sĩ lâm sàng.
+   - evidenceLevel: mức độ bằng chứng.
+   - databaseSource: tên các nguồn cơ sở dữ liệu xác nhận.
+4. Viết overallSummary ngắn gọn (2-3 câu) tóm tắt nguy cơ tổng thể của đơn thuốc.
+5. Tạo summaryBullets gồm 3-6 gạch đầu dòng rõ ràng, súc tích tóm tắt các điểm nhấn lâm sàng quan trọng nhất (mức độ rủi ro chính, cơ chế nổi bật, khuyến cáo thời điểm uống thuốc nếu có tương tác hấp thu).
+6. Tạo monitoringPlan gồm 2-5 gạch đầu dòng các thông số lâm sàng & cận lâm sàng cần theo dõi.`;
 
   const synthesisResponse = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+    model: modelName,
     contents: synthesisPrompt,
     config: {
-      systemInstruction:
-        'Bạn là Dược sĩ lâm sàng cao cấp đang giảng dạy thực hành cho sinh viên Dược tại Việt Nam. Hãy trả lời bằng tiếng Việt y khoa chuẩn xác, khách quan, súc tích, không bịa đặt dữ liệu.',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+      systemInstruction: CLINICAL_SYSTEM_INSTRUCTION,
+      temperature: 0.2,
+      ...(isGemini3Or4 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -564,11 +581,12 @@ Yêu cầu phân tích:
                 drugB: { type: Type.STRING },
                 severity: {
                   type: Type.STRING,
-                  description: 'Must be exactly one of: Nghiêm trọng, Trung bình, Nhẹ',
+                  description: 'Must be exactly one of: Nhẹ, Trung bình, Nghiêm trọng',
                 },
                 mechanismCategory: { type: Type.STRING },
                 mechanismSummary: { type: Type.STRING },
                 clinicalEffects: { type: Type.STRING },
+                timingRecommendation: { type: Type.STRING },
                 management: { type: Type.STRING },
                 evidenceLevel: { type: Type.STRING },
                 databaseSource: { type: Type.STRING },
@@ -580,6 +598,7 @@ Yêu cầu phân tích:
                 'mechanismCategory',
                 'mechanismSummary',
                 'clinicalEffects',
+                'timingRecommendation',
                 'management',
                 'evidenceLevel',
                 'databaseSource',
@@ -587,12 +606,22 @@ Yêu cầu phân tích:
             },
           },
           overallSummary: { type: Type.STRING },
+          summaryBullets: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
           monitoringPlan: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
           },
         },
-        required: ['normalizedDrugs', 'interactions', 'overallSummary', 'monitoringPlan'],
+        required: [
+          'normalizedDrugs',
+          'interactions',
+          'overallSummary',
+          'summaryBullets',
+          'monitoringPlan',
+        ],
       },
     },
   });
@@ -613,11 +642,13 @@ Yêu cầu phân tích:
       mechanismCategory: string;
       mechanismSummary: string;
       clinicalEffects: string;
+      timingRecommendation: string;
       management: string;
       evidenceLevel: string;
       databaseSource: string;
     }>;
     overallSummary?: string;
+    summaryBullets?: string[];
     monitoringPlan?: string[];
   };
 
@@ -668,6 +699,7 @@ Yêu cầu phân tích:
     overallSummary:
       parsed.overallSummary ??
       'Đã hoàn tất đối chiếu tương tác thuốc trên các cơ sở dữ liệu dược lý lâm sàng.',
+    summaryBullets: parsed.summaryBullets ?? [],
     monitoringPlan: parsed.monitoringPlan ?? [],
     references: groundingReferences.slice(0, 12),
     medicalDisclaimer: MANDATORY_MEDICAL_DISCLAIMER,
@@ -681,23 +713,28 @@ export async function askClinicalPharmacist(
   analysisSummary: string | null
 ): Promise<FollowUpAnswerResponse> {
   const ai = getGeminiClient();
+  const modelName = getGeminiModel();
+  const isGemini3Or4 = /^gemini-[34]/i.test(modelName);
 
   const prompt = `Sinh viên Dược đang phân tích đơn thuốc gồm: ${drugs.join(', ')}.
 ${patientContext ? `Bối cảnh bệnh nhân: ${patientContext}.` : ''}
 ${analysisSummary ? `Tóm tắt kết quả phân tích hiện tại: ${analysisSummary}` : ''}
 
-Câu hỏi chuyên môn của sinh viên: "${question}"
+Câu hỏi của người dùng: "${question}"
 
-Hãy trả lời ngắn gọn, chuẩn mực như một dược sĩ lâm sàng giảng dạy tại bệnh viện: nêu rõ cơ chế dược lý, thuốc thay thế an toàn hơn (nếu hỏi về thay thế), hoặc thông số cần theo dõi. Sử dụng tiếng Việt y khoa rõ ràng.`;
+Yêu cầu trình bày kết quả:
+- Nếu câu hỏi liên quan đến y dược, hãy trình bày kết quả dưới dạng bảng tóm tắt (Markdown table) kèm các gạch đầu dòng rõ ràng, giải thích cơ chế ngắn gọn bằng tiếng Việt dễ hiểu, và đề xuất thời điểm uống thuốc hợp lý nếu có tương tác hấp thu.
+- Nếu câu hỏi không liên quan đến y dược, hãy lịch sự từ chối.
+- Luôn kết thúc bằng dòng cảnh báo: ${MANDATORY_MEDICAL_DISCLAIMER}`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+    model: modelName,
     contents: prompt,
     config: {
-      systemInstruction:
-        'Bạn là Dược sĩ lâm sàng hướng dẫn sinh viên Dược. Trả lời ngắn gọn (khoảng 120-200 từ), chính xác, dựa trên bằng chứng dược lý uy tín.',
+      systemInstruction: CLINICAL_SYSTEM_INSTRUCTION,
+      temperature: 0.2,
       tools: [{ googleSearch: {} }],
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      ...(isGemini3Or4 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
     },
   });
 
@@ -718,7 +755,7 @@ Hãy trả lời ngắn gọn, chuẩn mực như một dược sĩ lâm sàng g
   return {
     answer:
       response.text?.trim() ||
-      'Không thể tạo câu trả lời vào lúc này. Vui lòng thử lại sau.',
+      `Không thể tạo câu trả lời vào lúc này. Vui lòng thử lại sau.\n\n${MANDATORY_MEDICAL_DISCLAIMER}`,
     references: references.slice(0, 6),
     medicalDisclaimer: MANDATORY_MEDICAL_DISCLAIMER,
   };

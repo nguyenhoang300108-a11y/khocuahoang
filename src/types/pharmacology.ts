@@ -34,6 +34,7 @@ export interface DrugInteractionItem {
   mechanismCategory: string;
   mechanismSummary: string;
   clinicalEffects: string;
+  timingRecommendation: string;
   management: string;
   evidenceLevel: string;
   databaseSource: string;
@@ -52,6 +53,7 @@ export interface InteractionAnalysisResponse {
   normalizedDrugs: AnalyzedDrugProfile[];
   interactions: DrugInteractionItem[];
   overallSummary: string;
+  summaryBullets: string[];
   monitoringPlan: string[];
   references: GroundingReference[];
   medicalDisclaimer: string;
